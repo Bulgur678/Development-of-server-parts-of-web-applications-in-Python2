@@ -6,9 +6,16 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 DATABASE_URL = "sqlite:///barcode_api.db"
 REPORT_WINDOW_MINUTES = 7
+SQLITE_TIMEOUT_SECONDS = 30
 
 
-engine = create_engine(DATABASE_URL)
+engine = create_engine(
+    DATABASE_URL,
+    connect_args={
+        "check_same_thread": False,
+        "timeout": SQLITE_TIMEOUT_SECONDS,
+    },
+)
 
 
 class Base(DeclarativeBase):
@@ -95,7 +102,13 @@ def now() -> int:
 def configure_database(url: str) -> None:
     """Переключает подключение БД (используется для изоляции тестов)."""
     global engine
-    engine = create_engine(url)
+    engine = create_engine(
+        url,
+        connect_args={
+            "check_same_thread": False,
+            "timeout": SQLITE_TIMEOUT_SECONDS,
+        },
+    )
     Base.metadata.create_all(engine)
 
 
@@ -162,7 +175,7 @@ def create_message(
             user=user_key,
             description=str(description),
             tags=str(tags),
-            stage=str(stage),
+            stage=str(stage) or "pending",
         )
         session.add(message)
         session.commit()
@@ -237,3 +250,23 @@ def join(minutes: int = REPORT_WINDOW_MINUTES) -> list[dict]:
             {"tags": tags, "error": error, "result": result}
             for tags, error, result in rows
         ]
+
+
+def get_pending_messages() -> list[dict]:
+    """Возвращает задачи со статусом pending или processing."""
+    with Session(engine) as session:
+        stmt = select(Message).where(
+            Message.stage.in_(("pending", "processing"))
+        )
+        rows = session.scalars(stmt).all()
+        return [row.to_dict() for row in rows]
+
+
+def update_message_stage(key: int, stage: str) -> None:
+    """Обновляет статус stage у сообщения по ключу."""
+    msg_key = int(key)
+    with Session(engine) as session:
+        message = session.get(Message, msg_key)
+        if message is not None:
+            message.stage = str(stage)
+            session.commit()

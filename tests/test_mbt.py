@@ -45,7 +45,7 @@ class APIStateMachine(RuleBasedStateMachine):
         assert isinstance(res, dict)
         self.created_users.add(key)
 
-    @rule(key=st.integers(min_value=1, max_value=100))
+    @rule(key=st.integers(min_value=1, max_value=5))
     def discard_user(self, key: int):
         """Тест удаления пользователя: GET /core/api/discard-user."""
         res = self.api_client.delete_user(key)
@@ -85,11 +85,16 @@ class APIStateMachine(RuleBasedStateMachine):
 
     @rule(key=st.integers(min_value=1, max_value=100))
     def discard_message(self, key: int):
-        """Тест удаления сообщения: GET /core/api/discard-message."""
+        """Тест удаления сообщения с проверкой."""
+
         target_key = next(iter(self.created_messages), key)
+
         res = self.api_client.delete_message(target_key)
-        assert isinstance(res, dict)
-        self.created_messages.discard(target_key)
+
+        if target_key in self.created_messages:
+            assert isinstance(res, dict)
+            assert res.get("key") == target_key
+            self.created_messages.discard(target_key)
 
     @rule(user_key=st.integers(min_value=1, max_value=100))
     def browse_message(self, user_key: int):

@@ -7,6 +7,7 @@ import xml.etree.ElementTree as element_tree
 import httpx
 
 HTTP_UNAUTHORIZED = 401
+DEFAULT_POLL_TIMEOUT = 10.0
 
 
 class APIClient:
@@ -18,12 +19,14 @@ class APIClient:
         username: str = "admin",
         password: str = "secret",
         client: httpx.Client | None = None,
+        async_client: httpx.AsyncClient | None = None,
     ):
         self.base_url = base_url.rstrip("/")
         self.auth = (username, password)
         self._client = client or httpx.Client(
             base_url=self.base_url, auth=self.auth
         )
+        self._async_client = async_client
 
     def _request(
         self, method: str, path: str, params: dict | None = None
@@ -119,3 +122,52 @@ class APIClient:
         """Получить итоговый отчет по формуле (13)."""
         res = self._request("GET", "/core/api/browse-report")
         return res if isinstance(res, list) else []
+
+    async def _async_request(
+        self, method: str, path: str, params: dict | None = None
+    ) -> dict | list:
+        """Отправляет асинхронный HTTP-запрос и парсит XML-ответ."""
+        url = f"{self.base_url}{path}"
+        if self._async_client is not None:
+            resp = await self._async_client.request(
+                method, url, params=params, auth=self.auth
+            )
+        else:
+            async with httpx.AsyncClient(
+                base_url=self.base_url, auth=self.auth
+            ) as client:
+                resp = await client.request(
+                    method, url, params=params, auth=self.auth
+                )
+        if resp.status_code == HTTP_UNAUTHORIZED:
+            raise PermissionError("401 Unauthorized")
+        return self._parse_xml(resp.text)
+
+    async def execute_task(
+        self,
+        user: int,
+        arg: str = "",
+        key: int = 0,
+        tags: str = "",
+        description: str = "",
+        timeout: float = DEFAULT_POLL_TIMEOUT,
+    ) -> dict:
+        """Создает задачу и ждет ее завершения через Long Polling."""
+        params = {
+            "user": user,
+            "arg": arg,
+            "description": description,
+            "tags": tags,
+            "stage": "pending",
+        }
+        msg = await self._async_request(
+            "PUT", f"/core/api/submit-message/{key}", params=params
+        )
+        if isinstance(msg, dict) and "error" in msg:
+            return msg
+        res = await self._async_request(
+            "GET",
+            f"/core/api/poll-result/{key}",
+            params={"timeout": timeout},
+        )
+        return res if isinstance(res, dict) else {}

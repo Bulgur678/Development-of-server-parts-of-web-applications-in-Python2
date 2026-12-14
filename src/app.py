@@ -5,14 +5,20 @@
 """
 
 import argparse
-import sys
+import asyncio
 import subprocess
+import sys
+import time
 import uvicorn
 from fastapi import FastAPI, Depends, HTTPException, status, Response
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from dict2xml import dict2xml
 
 from src import data_layer
+
+DEFAULT_POLL_INTERVAL = 2.0
+DEFAULT_POLL_TIMEOUT = 10.0
+POLL_SLEEP_SECONDS = 0.2
 
 app = FastAPI(title="Barcode Code128 HTTP API")
 security = HTTPBasic()
@@ -74,18 +80,6 @@ def browse_user(user: str = Depends(authenticate)):
     return to_xml_response(rows, root_tag="users")
 
 
-def run_barcode_task(arg: str) -> tuple[str, str]:
-    """Выполняет генерацию штрих-кода через CLI-утилиту."""
-    if CONFIG["test_mode"]:
-        return "test_completed", ""
-
-    cmd = [sys.executable, "src/bar.py", "--input", arg]
-    proc = subprocess.run(cmd, capture_output=True, text=True)
-    if proc.returncode == 0:
-        return "completed", ""
-    return "failed", proc.stderr.strip()
-
-
 @app.put("/core/api/submit-message/{key}")
 def submit_message(
     key: int,
@@ -93,10 +87,10 @@ def submit_message(
     arg: str = "",
     description: str = "",
     tags: str = "",
-    stage: str = "",
+    stage: str = "pending",
     auth_user: str = Depends(authenticate),
 ):
-    """PUT /core/api/submit-message/:key"""
+    """PUT /core/api/submit-message/:key - сохранение задачи в БД."""
     try:
         msg = data_layer.create_message(
             user=user,
@@ -105,13 +99,6 @@ def submit_message(
             tags=tags,
             stage=stage,
             key=key,
-        )
-        res_text, err_text = run_barcode_task(arg)
-        data_layer.create_result(
-            message=msg["key"],
-            result=res_text,
-            stage="final",
-            error=err_text,
         )
         return to_xml_response(msg, root_tag="message")
     except ValueError as err:
@@ -145,6 +132,26 @@ def browse_result(message: int, auth_user: str = Depends(authenticate)):
         return to_xml_response({"error": str(err)}, root_tag="error")
 
 
+@app.get("/core/api/poll-result/{message}")
+async def poll_result(
+    message: int,
+    timeout: float = DEFAULT_POLL_TIMEOUT,
+    auth_user: str = Depends(authenticate),
+):
+    """GET /core/api/poll-result/:message - Long Polling результата."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            row = data_layer.get_result_by_message(message)
+            return to_xml_response(row, root_tag="result")
+        except ValueError:
+            await asyncio.sleep(POLL_SLEEP_SECONDS)
+    return to_xml_response(
+        {"error": f"Таймаут ожидания результата для key={message}"},
+        root_tag="error",
+    )
+
+
 @app.get("/core/api/browse-report")
 def browse_report(auth_user: str = Depends(authenticate)):
     """GET /core/api/browse-report - отчет по формуле (13)."""
@@ -169,13 +176,26 @@ def main() -> None:
     parser.add_argument(
         "--port", type=int, default=8000, help="Порт для запуска сервера"
     )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=DEFAULT_POLL_INTERVAL,
+        help="Интервал опроса БД воркером в секундах (N)",
+    )
     args = parser.parse_args()
 
     CONFIG["username"] = args.username
     CONFIG["password"] = args.password
     CONFIG["test_mode"] = args.test
 
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+    worker_proc = subprocess.Popen(
+        [sys.executable, "-m", "src.worker", "--interval", str(args.interval)]
+    )
+    try:
+        uvicorn.run(app, host="127.0.0.1", port=args.port)
+    finally:
+        worker_proc.terminate()
+        worker_proc.wait()
 
 
 if __name__ == "__main__":

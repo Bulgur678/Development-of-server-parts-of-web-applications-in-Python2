@@ -7,7 +7,7 @@ venv/
 htmlcov/
 *.pyc
 output/
-Сборники индивидуальных вариантов практического задания №2. ИКБО-70-24.pdf
+*.pdf
 .flake8
 *.svg
 pyproject.toml
@@ -15,3 +15,4 @@ cleancode.bat
 *.db
 *.sqlite
 *.sqlite3
+journal.log
